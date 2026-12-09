@@ -60,8 +60,10 @@ const USER_CONCURRENCY_TABLE = process.env.USER_CONCURRENCY_TABLE_NAME!;
 
 /**
  * Most tasks one graph may hold. Chosen by the project owner (2026-12-09): two DynamoDB
- * BatchWriteItem calls of 25 rows seed it, well inside the 15 s API request, and it bounds
- * the body now that the route is exempt from the WAF's 8 KB body limit (task-api.ts).
+ * BatchWriteItem calls of 25 rows seed it, well inside the 15 s API request. It bounds how much
+ * work one request creates now that the route is exempt from the WAF's 8 KB body limit
+ * (task-api.ts); the body itself is bounded by API Gateway's payload limit, and the shared title
+ * and description are cut visibly at seed (orchestration-store.ts, PARENT_CONTEXT_MAX_CHARS).
  */
 const MAX_ORCHESTRATION_TASKS = 50;
 
