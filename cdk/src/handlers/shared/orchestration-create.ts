@@ -32,6 +32,8 @@
  * policy and a permission on top of the routes.
  */
 
+import { createHash } from 'crypto';
+import { DeleteCommand, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { ulid } from 'ulid';
 import { createTaskCore } from './create-task-core';
@@ -40,7 +42,12 @@ import { logger } from './logger';
 import { discoverOrchestration } from './orchestration-discovery';
 import { declarativeGraphSource } from './orchestration-graph-source';
 import { INTEGRATION_NODE_SUFFIX } from './orchestration-integration-node';
-import { applyTerminalCreateFailures, readConcurrencyBudget, releaseReadyChildren } from './orchestration-release';
+import {
+  applyTerminalCreateFailures,
+  isConditionalCheckFailed,
+  readConcurrencyBudget,
+  releaseReadyChildren,
+} from './orchestration-release';
 import { deriveOrchestrationId, loadOrchestration, type OrchestrationReleaseContext } from './orchestration-store';
 import { toOrchestrationSummary } from './orchestration-summary';
 import { ErrorCode, errorResponse, successResponse } from './response';
@@ -86,6 +93,77 @@ const TASK_ID_PATTERN = /^[A-Za-z0-9_-]{1,63}$/;
 
 /** The engine's default branch for diamond merges; every other caller passes the same. */
 const DEFAULT_BRANCH = 'main';
+
+/**
+ * The row that claims a graph's id for one request before anything is seeded. A ``<kind>#``
+ * sort key, like the engine's dedup markers: ``loadOrchestration`` does not read it as a task and
+ * the stranded sweep, which scans for ``#meta`` rows, never sees it. Task ids cannot contain ``#``.
+ */
+const CLAIM_SK = 'claim#api';
+
+/**
+ * How long a claim keeps a second request with the same key out. Twice the create-task Lambda's
+ * 15 s timeout (task-api.ts, API_HANDLER_TIMEOUT_SECONDS), so a lapsed claim belongs to a request
+ * that has ended, with room for clock skew between Lambda hosts. A request that died while
+ * seeding leaves the claim to lapse; the next retry then seeds again (the seed is idempotent).
+ */
+const CLAIM_LEASE_MS = 30_000;
+
+/**
+ * SHA-256 of the request's graph in one canonical form: fields in a fixed order, tasks sorted by
+ * id and dependencies sorted, so the same graph sent with its keys or its tasks in another order
+ * hashes the same.
+ */
+function graphHash(body: CreateOrchestrationRequest): string {
+  const tasks = [...body.tasks]
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((t) => [t.id, t.task_description, [...(t.depends_on ?? [])].sort()]);
+  const canonical = JSON.stringify([body.repo, body.title ?? null, body.description ?? null, tasks]);
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
+type Claim = { readonly kind: 'claimed' } | { readonly kind: 'refused'; readonly response: APIGatewayProxyResult };
+
+/**
+ * Take the graph id for this request. Two requests with one key race here, and DynamoDB lets one
+ * through: the other is told the graph exists (200), is still being made (409, retry), or was
+ * made from a different request (409).
+ */
+async function claimGraph(orchestrationId: string, hash: string, requestId: string): Promise<Claim> {
+  const now = Date.now();
+  try {
+    await ddb.send(new PutCommand({
+      TableName: ORCHESTRATION_TABLE,
+      Item: { orchestration_id: orchestrationId, sub_issue_id: CLAIM_SK, payload_sha256: hash, lease_expires_at: now + CLAIM_LEASE_MS },
+      ConditionExpression: 'attribute_not_exists(sub_issue_id) OR (payload_sha256 = :hash AND lease_expires_at < :now)',
+      ExpressionAttributeValues: { ':hash': hash, ':now': now },
+    }));
+    return { kind: 'claimed' };
+  } catch (err) {
+    if (!isConditionalCheckFailed(err)) throw err;
+  }
+  const claim = await ddb.send(new GetCommand({
+    TableName: ORCHESTRATION_TABLE,
+    Key: { orchestration_id: orchestrationId, sub_issue_id: CLAIM_SK },
+    ConsistentRead: true,
+  }));
+  if (claim.Item?.payload_sha256 !== hash) {
+    return { kind: 'refused', response: errorResponse(409, ErrorCode.DUPLICATE_TASK, 'This Idempotency-Key was already used for a different request.', requestId) };
+  }
+  const existing = await loadOrchestration(ddb, ORCHESTRATION_TABLE, orchestrationId);
+  if (existing) {
+    return { kind: 'refused', response: successResponse(200, toOrchestrationSummary(orchestrationId, existing.meta.repo, existing.children), requestId) };
+  }
+  return { kind: 'refused', response: errorResponse(409, ErrorCode.DUPLICATE_TASK, 'A request with this Idempotency-Key is still being processed; retry later.', requestId) };
+}
+
+/** Give the key back when the graph was refused and nothing was stored. */
+async function releaseClaim(orchestrationId: string): Promise<void> {
+  await ddb.send(new DeleteCommand({
+    TableName: ORCHESTRATION_TABLE,
+    Key: { orchestration_id: orchestrationId, sub_issue_id: CLAIM_SK },
+  }));
+}
 
 /** Where a request's graph is filed: per user, per idempotency key. */
 function parentRef(userId: string, key: string): string {
@@ -155,10 +233,14 @@ export async function createOrchestration(event: APIGatewayProxyEvent): Promise<
     }
     const ref = parentRef(userId, idempotencyKey ?? requestId);
 
+    const orchestrationId = deriveOrchestrationId(ref);
+    const claim = await claimGraph(orchestrationId, graphHash(body), requestId);
+    if (claim.kind === 'refused') return claim.response;
+
     // A repeated request returns the graph it created, unchanged. Going through
     // discovery would EXTEND an existing graph with any task it lacks, which is
     // right for a re-labelled epic and wrong for an idempotent retry.
-    const existing = await loadOrchestration(ddb, ORCHESTRATION_TABLE, deriveOrchestrationId(ref));
+    const existing = await loadOrchestration(ddb, ORCHESTRATION_TABLE, orchestrationId);
     if (existing) {
       logger.info('Orchestration submit replay', {
         orchestration_id: existing.meta.orchestration_id, user_id: userId, request_id: requestId,
@@ -195,8 +277,10 @@ export async function createOrchestration(event: APIGatewayProxyEvent): Promise<
     switch (discovery.kind) {
       case 'rejected':
         // Cycle, dependency on an unknown id, or duplicate id. Nothing was stored.
+        await releaseClaim(orchestrationId);
         return errorResponse(400, ErrorCode.VALIDATION_ERROR, discovery.message, requestId);
       case 'error':
+        await releaseClaim(orchestrationId);
         return errorResponse(503, ErrorCode.SERVICE_UNAVAILABLE, discovery.message, requestId);
       case 'single_task':
         // declarativeGraphSource answers no_children only for an empty list,

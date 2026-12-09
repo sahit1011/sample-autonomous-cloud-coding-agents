@@ -48,17 +48,20 @@ function splitTop(expression: string, separator: string): string[] {
   return parts.map((p) => p.trim());
 }
 
-/** The condition syntax the engine writes with: AND / OR, parentheses, =, <>, IN. */
+/** The condition syntax the engine writes with: AND / OR, parentheses, =, <>, <, IN, attribute_not_exists. */
 function holds(row: Row, expression: string, vals: Row): boolean {
   const ands = splitTop(expression, ' AND ');
   if (ands.length > 1) return ands.every((c) => holds(row, c, vals));
   const ors = splitTop(expression, ' OR ');
   if (ors.length > 1) return ors.some((c) => holds(row, c, vals));
   if (expression.startsWith('(') && expression.endsWith(')')) return holds(row, expression.slice(1, -1), vals);
-  const match = /^(\w+) (=|<>|IN) (.+)$/.exec(expression);
+  const absent = /^attribute_not_exists\((\w+)\)$/.exec(expression);
+  if (absent) return row[absent[1]] === undefined;
+  const match = /^(\w+) (=|<>|<|IN) (.+)$/.exec(expression);
   if (!match) throw new Error(`fake: unsupported condition ${expression}`);
   const [, attr, op, rhs] = match;
   if (op === 'IN') return rhs.slice(1, -1).split(', ').some((v) => row[attr] === vals[v]);
+  if (op === '<') return (row[attr] as number) < (vals[rhs] as number);
   return (row[attr] === vals[rhs]) === (op === '=');
 }
 
@@ -80,7 +83,15 @@ const fakeSend = jest.fn(async (cmd: { _type: string; input: Record<string, unkn
     }
     case 'Put': {
       const item = input.Item as Row;
-      orch.set(`${item.orchestration_id} ${item.sub_issue_id}`, { ...item });
+      const key = `${item.orchestration_id} ${item.sub_issue_id}`;
+      const vals = (input.ExpressionAttributeValues ?? {}) as Row;
+      if (input.ConditionExpression && !holds(orch.get(key) ?? {}, String(input.ConditionExpression), vals)) throw conditionFailed();
+      orch.set(key, { ...item });
+      return {};
+    }
+    case 'Delete': {
+      const k = input.Key as Row;
+      orch.delete(`${k.orchestration_id} ${k.sub_issue_id}`);
       return {};
     }
     case 'BatchWrite': {
@@ -127,6 +138,7 @@ jest.mock('@aws-sdk/lib-dynamodb', () => ({
   BatchGetCommand: jest.fn((input: unknown) => ({ _type: 'BatchGet', input })),
   QueryCommand: jest.fn((input: unknown) => ({ _type: 'Query', input })),
   UpdateCommand: jest.fn((input: unknown) => ({ _type: 'Update', input })),
+  DeleteCommand: jest.fn((input: unknown) => ({ _type: 'Delete', input })),
 }));
 
 /** Every task the engine asked for, in order. Each gets a task id and a branch. */
@@ -299,15 +311,98 @@ describe('POST /v1/orchestrations', () => {
 
   test('a retry with the same Idempotency-Key returns the same graph and starts nothing new', async () => {
     const first = await handler(postEvent(chain, { idempotencyKey: 'k-1' }));
-    const second = await handler(postEvent({ ...chain, tasks: [...chain.tasks, { id: 'extra', task_description: 'x' }] }, { idempotencyKey: 'k-1' }));
+    // The same request, its object keys and its tasks in another order.
+    const reordered = { tasks: [...chain.tasks].reverse().map((t) => ({ ...t })), repo: chain.repo };
+    const second = await handler(postEvent(reordered, { idempotencyKey: 'k-1' }));
     expect(first.statusCode).toBe(201);
     expect(second.statusCode).toBe(200);
     const a = JSON.parse(first.body).data;
     const b = JSON.parse(second.body).data;
     expect(b.orchestration_id).toBe(a.orchestration_id);
-    // Not extended with the task the retry added.
-    expect(b.children.map((c: { id: string }) => c.id)).toEqual(['add-column', 'add-endpoint']);
     expect(createTaskCoreMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('the same Idempotency-Key with a different graph is refused with 409 and changes nothing', async () => {
+    const first = await handler(postEvent(chain, { idempotencyKey: 'k-1' }));
+    const second = await handler(postEvent({ ...chain, tasks: [...chain.tasks, { id: 'extra', task_description: 'x' }] }, { idempotencyKey: 'k-1' }));
+    expect(first.statusCode).toBe(201);
+    expect(second.statusCode).toBe(409);
+    expect(JSON.parse(second.body).error.code).toBe('DUPLICATE_TASK');
+    const { orchestration_id: oid } = JSON.parse(first.body).data;
+    expect(statusOf(oid, 'extra')).toBeUndefined();
+    expect(createTaskCoreMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('two simultaneous submits with one Idempotency-Key seed and start the graph once', async () => {
+    // eslint-disable-next-line @cdklabs/promiseall-no-unbounded-parallelism -- fixed 2-element array (two concurrent submits), not input-derived
+    const [a, b] = await Promise.all([
+      handler(postEvent(chain, { idempotencyKey: 'k-race' })),
+      handler(postEvent(chain, { idempotencyKey: 'k-race' })),
+    ]);
+    expect([a.statusCode, b.statusCode].sort()).toEqual([201, 409]);
+    expect(createTaskCoreMock).toHaveBeenCalledTimes(1);
+    const { orchestration_id: oid } = JSON.parse((a.statusCode === 201 ? a : b).body).data;
+    expect(statusOf(oid, 'add-column')).toBe('released');
+    // Once the first has finished, the second's retry gets the graph.
+    const retry = await handler(postEvent(chain, { idempotencyKey: 'k-race' }));
+    expect(retry.statusCode).toBe(200);
+    expect(JSON.parse(retry.body).data.orchestration_id).toBe(oid);
+  });
+
+  test('a submit whose seeding failed is completed by an immediate retry', async () => {
+    const send = fakeSend.getMockImplementation()!;
+    let failMeta = true;
+    fakeSend.mockImplementation(async (cmd) => {
+      if (failMeta && cmd._type === 'Put' && (cmd.input.Item as Row | undefined)?.sub_issue_id === '#meta') {
+        failMeta = false;
+        throw new Error('ProvisionedThroughputExceededException');
+      }
+      return send(cmd);
+    });
+    try {
+      expect((await handler(postEvent(chain, { idempotencyKey: 'k-seed' }))).statusCode).toBe(503);
+      const retry = await handler(postEvent(chain, { idempotencyKey: 'k-seed' }));
+      expect(retry.statusCode).toBe(201);
+      const { orchestration_id: oid } = JSON.parse(retry.body).data;
+      expect(statusOf(oid, 'add-column')).toBe('released');
+      expect(statusOf(oid, 'add-endpoint')).toBe('blocked');
+      expect(createTaskCoreMock).toHaveBeenCalledTimes(1);
+    } finally {
+      fakeSend.mockImplementation(send);
+    }
+  });
+
+  test('a submit that died after claiming its key is completed by a retry once the claim has lapsed', async () => {
+    const send = fakeSend.getMockImplementation()!;
+    let failQuery = true;
+    fakeSend.mockImplementation(async (cmd) => {
+      if (failQuery && cmd._type === 'Query') {
+        failQuery = false;
+        throw new Error('socket hang up');
+      }
+      return send(cmd);
+    });
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      expect((await handler(postEvent(chain, { idempotencyKey: 'k-crash' }))).statusCode).toBe(500);
+      // That request could still be running: a retry right away is told to wait.
+      expect((await handler(postEvent(chain, { idempotencyKey: 'k-crash' }))).statusCode).toBe(409);
+      clock.mockReturnValue(now + 60_000);
+      const retry = await handler(postEvent(chain, { idempotencyKey: 'k-crash' }));
+      expect(retry.statusCode).toBe(201);
+      expect(statusOf(JSON.parse(retry.body).data.orchestration_id, 'add-column')).toBe('released');
+      expect(createTaskCoreMock).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+      fakeSend.mockImplementation(send);
+    }
+  });
+
+  test('two users with the same task ids get different child idempotency keys', async () => {
+    await handler(postEvent(chain, { idempotencyKey: 'k-1', userId: 'user-1' }));
+    await handler(postEvent(chain, { idempotencyKey: 'k-1', userId: 'user-2' }));
+    expect(childArgs(0).idempotencyKey).not.toBe(childArgs(1).idempotencyKey);
   });
 
   test('the same Idempotency-Key from two users files two separate graphs', async () => {
