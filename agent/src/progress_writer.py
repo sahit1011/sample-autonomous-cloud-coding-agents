@@ -729,6 +729,14 @@ class _ProgressWriter:
             },
         )
 
+    def write_run_manifest(self, manifest: dict) -> None:
+        """Emit the ``run_manifest`` milestone: what one agent run started from.
+
+        Its fields are keys of the event, as for the approval milestones, not a
+        ``details`` string, which the preview cap would cut.
+        """
+        self._put_event("agent_milestone", {"milestone": "run_manifest", **manifest})
+
     def write_agent_cost_update(
         self,
         cost_usd: float | None,

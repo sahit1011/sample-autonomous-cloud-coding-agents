@@ -452,6 +452,42 @@ def _handle_hydrate_context(step: Step, ctx: StepContext) -> StepOutcome:
     )
 
 
+def _run_manifest(ctx: StepContext) -> dict[str, Any]:
+    """What the agent run of ``ctx`` starts from: the ``run_manifest`` milestone.
+
+    Built where both lanes reach the agent, after the prompts are final. The
+    prompts are recorded as their SHA-256: enough to tell whether a rebuilt
+    prompt is the one that ran, without copying the task's text into one more
+    event. The commands are the blueprint's, as configured: an empty one is the
+    platform default. ``branch`` and ``head_sha_before`` are None without a
+    repository; ``head_sha_before`` is "" when setup could not read it. The
+    image and the Claude Code CLI it pins are not recorded: nothing in the
+    container knows the image digest.
+    """
+    import hashlib
+
+    import claude_agent_sdk
+
+    config = ctx.config
+    return {
+        "workflow_id": ctx.workflow.id,
+        "workflow_version": ctx.workflow.version,
+        "system_prompt_sha256": hashlib.sha256(ctx.system_prompt.encode("utf-8")).hexdigest(),
+        "user_prompt_sha256": hashlib.sha256(ctx.user_prompt.encode("utf-8")).hexdigest(),
+        "anthropic_model": config.anthropic_model,
+        "haiku_model": config.haiku_model,
+        "claude_agent_sdk_version": claude_agent_sdk.__version__,
+        "max_turns": config.max_turns,
+        "max_budget_usd": config.max_budget_usd,
+        "build_command": config.build_command,
+        "lint_command": config.lint_command,
+        "base_branch": config.base_branch,
+        "merge_branches": list(config.merge_branches),
+        "branch": ctx.setup.branch if ctx.setup else None,
+        "head_sha_before": ctx.setup.head_sha_before if ctx.setup else None,
+    }
+
+
 def _handle_run_agent(step: Step, ctx: StepContext) -> StepOutcome:
     """Run the one Claude Agent SDK loop for this workflow.
 
@@ -475,6 +511,9 @@ def _handle_run_agent(step: Step, ctx: StepContext) -> StepOutcome:
             "run_agent reached with an empty system prompt — no clone_repo/"
             "hydrate_context step (or caller) built ctx.system_prompt."
         )
+
+    if ctx.progress is not None:
+        ctx.progress.write_run_manifest(_run_manifest(ctx))
 
     cwd = ctx.setup.repo_dir if ctx.setup else AGENT_WORKSPACE
     result = asyncio.run(

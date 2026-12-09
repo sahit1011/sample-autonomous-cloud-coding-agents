@@ -715,3 +715,122 @@ class TestRunAgentHandler:
         assert result.failed_step is not None
         assert result.failed_step.name == "implement"
         assert "empty system prompt" in (result.failed_step.error or "")
+
+
+class TestRunManifest:
+    """Before the agent runs, the ``run_agent`` step writes one ``run_manifest``
+    milestone to the task's events: the workflow, the prompts' hashes, the models,
+    the SDK, the limits, the blueprint commands and the commit the run starts from,
+    so a run can be compared with another and re-created."""
+
+    _SYSTEM = "You are the agent of task-1."
+    _USER = "Fix the login bug; the issue quotes ghp_issueSecret0123456789."
+
+    @staticmethod
+    def _progress(monkeypatch):
+        """A real progress writer whose DynamoDB table is a mock."""
+        from unittest.mock import MagicMock
+
+        from progress_writer import _ProgressWriter
+
+        monkeypatch.setenv("TASK_EVENTS_TABLE_NAME", "events-table")
+        monkeypatch.setenv("AWS_REGION", "us-east-1")
+        progress = _ProgressWriter("task-1")
+        progress._table = MagicMock()
+        return progress
+
+    def _run(self, monkeypatch, setup, **config):
+        from models import AgentResult, TaskConfig
+        from workflow.runner import _handle_run_agent
+
+        progress = self._progress(monkeypatch)
+        events_when_the_agent_started: list[int] = []
+
+        async def agent(_p, _s, _c, cwd=None, trajectory=None):
+            events_when_the_agent_started.append(progress._table.put_item.call_count)
+            return AgentResult(status="success")
+
+        monkeypatch.setattr("runner.run_agent", agent)
+        wf = _workflow([{"kind": "run_agent"}])
+        ctx = StepContext(
+            workflow=wf,
+            config=TaskConfig(
+                repo_url="owner/repo",
+                github_token="ghp_configSecret0123456789",
+                aws_region="us-east-1",
+                task_id="task-1",
+                **config,
+            ),
+            progress=progress,
+            setup=setup,
+            system_prompt=self._SYSTEM,
+            user_prompt=self._USER,
+        )
+        _handle_run_agent(wf.steps[0], ctx)
+        items = [call.kwargs["Item"] for call in progress._table.put_item.call_args_list]
+        return items, events_when_the_agent_started
+
+    def test_manifest_is_written_once_before_the_agent_runs(self, monkeypatch):
+        import hashlib
+        from decimal import Decimal
+        from importlib.metadata import version
+
+        from models import RepoSetup
+
+        setup = RepoSetup(
+            repo_dir="/workspace/repo",
+            branch="bgagent/task-1",
+            head_sha_before="4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        )
+        items, started = self._run(
+            monkeypatch,
+            setup,
+            anthropic_model="model-a",
+            haiku_model="model-h",
+            max_turns=25,
+            max_budget_usd=1.5,
+            build_command="npm run build",
+            lint_command="",
+            base_branch="bgagent/task-0",
+            merge_branches=["bgagent/task-x"],
+        )
+
+        assert started == [1]
+        [item] = items
+        assert item["event_type"] == "agent_milestone"
+        assert item["metadata"] == {
+            "milestone": "run_manifest",
+            "workflow_id": "coding/new-task-v1",
+            "workflow_version": "1.0.0",
+            "system_prompt_sha256": hashlib.sha256(self._SYSTEM.encode()).hexdigest(),
+            "user_prompt_sha256": hashlib.sha256(self._USER.encode()).hexdigest(),
+            "anthropic_model": "model-a",
+            "haiku_model": "model-h",
+            "claude_agent_sdk_version": version("claude-agent-sdk"),
+            "max_turns": 25,
+            "max_budget_usd": Decimal("1.5"),
+            "build_command": "npm run build",
+            "lint_command": "",
+            "base_branch": "bgagent/task-0",
+            "merge_branches": ["bgagent/task-x"],
+            "branch": "bgagent/task-1",
+            "head_sha_before": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        }
+
+    def test_manifest_of_a_run_without_a_repository_has_no_branch_or_commit(self, monkeypatch):
+        [item], _started = self._run(monkeypatch, None)
+
+        assert item["metadata"]["branch"] is None
+        assert item["metadata"]["head_sha_before"] is None
+        assert item["metadata"]["base_branch"] is None
+
+    def test_manifest_holds_neither_the_token_nor_the_prompts(self, monkeypatch):
+        from models import RepoSetup
+
+        [item], _started = self._run(monkeypatch, RepoSetup(repo_dir="/r", branch="b"))
+
+        recorded = json.dumps(item, default=str)
+        assert "ghp_configSecret0123456789" not in recorded
+        assert "ghp_issueSecret0123456789" not in recorded
+        assert self._SYSTEM not in recorded
+        assert "Fix the login bug" not in recorded
