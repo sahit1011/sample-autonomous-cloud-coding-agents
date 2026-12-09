@@ -22,14 +22,17 @@ import { ulid } from 'ulid';
 import { createTaskCore } from './shared/create-task-core';
 import { buildChannelMetadata, extractUserGroups, extractUserId } from './shared/gateway';
 import { logger } from './shared/logger';
+import { createOrchestration } from './shared/orchestration-create';
 import { ErrorCode, errorResponse } from './shared/response';
 import type { CreateTaskRequest } from './shared/types';
 import { parseBody } from './shared/validation';
 
 /**
  * POST /v1/tasks — Create a new task (Cognito-authenticated).
+ * Also serves POST /v1/orchestrations (see orchestration-create.ts).
  */
 export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> {
+  if (event.resource === '/orchestrations') return createOrchestration(event);
   const requestId = ulid();
 
   try {

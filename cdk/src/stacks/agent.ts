@@ -686,6 +686,7 @@ export class AgentStack extends Stack {
       userConcurrencyTable: userConcurrencyTable.table,
       maxConcurrentTasksPerUser,
       budgetTable: budgetTable.table,
+      orchestrationTable: orchestrationTable.table,
       // ADR-021: gives the cancel Lambda `lambda:TerminateMicrovm`, scoped to the
       // platform MicroVM image, so cancelling a MicroVM-backed task stops compute
       // immediately. Omitted when no image is configured — there can be no
@@ -1862,69 +1863,68 @@ export class AgentStack extends Stack {
     // events were lost while the live reconciler was unavailable. Runs the
     // same createTaskCore release path, so it needs the identical grants
     // (repo config, guardrail, orchestrator invoke, linear-oauth secret).
-    // Only Linear and Jira seed orchestrations, so only they need the sweep.
-    if (issueOrchestrationEnabled) {
-      const strandedOrchestrationReconciler = new StrandedOrchestrationReconciler(
-        this, 'StrandedOrchestrationReconciler', {
-          orchestrationTable: orchestrationTable.table,
-          taskTable: taskTable.table,
-          taskEventsTable: taskEventsTable.table,
-          orchestratorFunctionArn: orchestrator.alias.functionArn,
-        },
-      );
-      repoTable.table.grantReadData(strandedOrchestrationReconciler.fn);
-      strandedOrchestrationReconciler.fn.addEnvironment('REPO_TABLE_NAME', repoTable.table.tableName);
-      strandedOrchestrationReconciler.fn.addEnvironment('GUARDRAIL_ID', inputGuardrail.guardrailId);
-      strandedOrchestrationReconciler.fn.addEnvironment('GUARDRAIL_VERSION', inputGuardrailVersion);
+    // Linear, Jira and POST /orchestrations all seed orchestrations, so the sweep
+    // runs in every deployment.
+    const strandedOrchestrationReconciler = new StrandedOrchestrationReconciler(
+      this, 'StrandedOrchestrationReconciler', {
+        orchestrationTable: orchestrationTable.table,
+        taskTable: taskTable.table,
+        taskEventsTable: taskEventsTable.table,
+        orchestratorFunctionArn: orchestrator.alias.functionArn,
+      },
+    );
+    repoTable.table.grantReadData(strandedOrchestrationReconciler.fn);
+    strandedOrchestrationReconciler.fn.addEnvironment('REPO_TABLE_NAME', repoTable.table.tableName);
+    strandedOrchestrationReconciler.fn.addEnvironment('GUARDRAIL_ID', inputGuardrail.guardrailId);
+    strandedOrchestrationReconciler.fn.addEnvironment('GUARDRAIL_VERSION', inputGuardrailVersion);
+    strandedOrchestrationReconciler.fn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['lambda:InvokeFunction'],
+      resources: [orchestrator.alias.functionArn],
+    }));
+    strandedOrchestrationReconciler.fn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['bedrock:ApplyGuardrail'],
+      resources: [
+        Stack.of(this).formatArn({
+          service: 'bedrock',
+          resource: 'guardrail',
+          resourceName: inputGuardrail.guardrailId,
+        }),
+      ],
+    }));
+    if (linearIntegration) {
       strandedOrchestrationReconciler.fn.addToRolePolicy(new iam.PolicyStatement({
-        actions: ['lambda:InvokeFunction'],
-        resources: [orchestrator.alias.functionArn],
+        actions: ['secretsmanager:GetSecretValue'],
+        resources: [linearOauthSecretArn],
       }));
-      strandedOrchestrationReconciler.fn.addToRolePolicy(new iam.PolicyStatement({
-        actions: ['bedrock:ApplyGuardrail'],
-        resources: [
-          Stack.of(this).formatArn({
-            service: 'bedrock',
-            resource: 'guardrail',
-            resourceName: inputGuardrail.guardrailId,
-          }),
-        ],
-      }));
-      if (linearIntegration) {
-        strandedOrchestrationReconciler.fn.addToRolePolicy(new iam.PolicyStatement({
-          actions: ['secretsmanager:GetSecretValue'],
-          resources: [linearOauthSecretArn],
-        }));
-        // The sweep shares the live reconciler's panel refresh + parent settle
-        // (refreshPanelAndSettle), which needs a credentials registry to resolve an
-        // outbound token — without it that feedback silently no-ops and a recovered
-        // epic's panel stays stale. It already had the matching secret grant above,
-        // just not the table, so the feedback half of the sweep never ran.
-        linearIntegration.workspaceRegistryTable.grantReadData(strandedOrchestrationReconciler.fn);
-        strandedOrchestrationReconciler.fn.addEnvironment(
-          'LINEAR_WORKSPACE_REGISTRY_TABLE_NAME',
-          linearIntegration.workspaceRegistryTable.tableName,
-        );
-      }
-      // The sweep is the drain path for throttle-deferred children, so it
-      // throttles to the same free budget the live reconciler does.
-      userConcurrencyTable.table.grantReadData(strandedOrchestrationReconciler.fn);
+      // The sweep shares the live reconciler's panel refresh + parent settle
+      // (refreshPanelAndSettle), which needs a credentials registry to resolve an
+      // outbound token — without it that feedback silently no-ops and a recovered
+      // epic's panel stays stale. It already had the matching secret grant above,
+      // just not the table, so the feedback half of the sweep never ran.
+      linearIntegration.workspaceRegistryTable.grantReadData(strandedOrchestrationReconciler.fn);
       strandedOrchestrationReconciler.fn.addEnvironment(
-        'USER_CONCURRENCY_TABLE_NAME',
-        userConcurrencyTable.table.tableName,
+        'LINEAR_WORKSPACE_REGISTRY_TABLE_NAME',
+        linearIntegration.workspaceRegistryTable.tableName,
       );
-      strandedOrchestrationReconciler.fn.addEnvironment(
-        'MAX_CONCURRENT_TASKS_PER_USER',
-        String(maxConcurrentTasksPerUser),
-      );
-      budgetTable.table.grantReadData(strandedOrchestrationReconciler.fn);
-      strandedOrchestrationReconciler.fn.addEnvironment('BUDGET_TABLE_NAME', budgetTable.table.tableName);
-      strandedOrchestrationReconciler.fn.addEnvironment('USER_POOL_ID', taskApi.userPool.userPoolId);
-      strandedOrchestrationReconciler.fn.addToRolePolicy(new iam.PolicyStatement({
-        actions: ['cognito-idp:AdminListGroupsForUser'],
-        resources: [taskApi.userPool.userPoolArn],
-      }));
     }
+    // The sweep is the drain path for throttle-deferred children, so it
+    // throttles to the same free budget the live reconciler does.
+    userConcurrencyTable.table.grantReadData(strandedOrchestrationReconciler.fn);
+    strandedOrchestrationReconciler.fn.addEnvironment(
+      'USER_CONCURRENCY_TABLE_NAME',
+      userConcurrencyTable.table.tableName,
+    );
+    strandedOrchestrationReconciler.fn.addEnvironment(
+      'MAX_CONCURRENT_TASKS_PER_USER',
+      String(maxConcurrentTasksPerUser),
+    );
+    budgetTable.table.grantReadData(strandedOrchestrationReconciler.fn);
+    strandedOrchestrationReconciler.fn.addEnvironment('BUDGET_TABLE_NAME', budgetTable.table.tableName);
+    strandedOrchestrationReconciler.fn.addEnvironment('USER_POOL_ID', taskApi.userPool.userPoolId);
+    strandedOrchestrationReconciler.fn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['cognito-idp:AdminListGroupsForUser'],
+      resources: [taskApi.userPool.userPoolArn],
+    }));
 
     // Phase 2.0b-O2: agent runtime reads the per-workspace Linear OAuth
     // token directly from Secrets Manager. The CLI (`bgagent linear setup`)
@@ -1974,7 +1974,7 @@ export class AgentStack extends Stack {
     // (observed in practice: a run went 22 minutes with no visible output).
     // Needs each surface registry and scoped OAuth-secret access to resolve
     // outbound credentials (same as the reconciler's reply path). Read-only on
-    // the TaskTable. Linear/Jira-only, like the stranded sweep.
+    // the TaskTable. Linear/Jira-only.
     const iterationHeartbeat = issueOrchestrationEnabled
       ? new IterationHeartbeat(this, 'IterationHeartbeat', { taskTable: taskTable.table })
       : undefined;

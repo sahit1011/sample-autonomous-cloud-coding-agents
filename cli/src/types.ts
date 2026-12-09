@@ -578,6 +578,50 @@ export interface CreateTaskRequest {
   readonly initial_approvals?: readonly ApprovalScope[];
 }
 
+/** One task of a dependency graph submitted with POST /v1/orchestrations. */
+export interface OrchestrationTaskSpec {
+  /** Caller-chosen id, unique within the request; other tasks name it in ``depends_on``. */
+  readonly id: string;
+  readonly task_description: string;
+  /** Ids of tasks in the same request that must succeed before this one starts. */
+  readonly depends_on?: readonly string[];
+}
+
+/** POST /v1/orchestrations: tasks on one repository, started in dependency order. */
+export interface CreateOrchestrationRequest {
+  readonly repo: string;
+  /** Shared context handed to every task, so parallel tasks agree on names and shapes. */
+  readonly title?: string;
+  readonly description?: string;
+  readonly tasks: readonly OrchestrationTaskSpec[];
+}
+
+/** Lifecycle of one task in an orchestration. */
+export type OrchestrationChildStatus =
+  | 'ready'
+  | 'blocked'
+  | 'releasing'
+  | 'released'
+  | 'succeeded'
+  | 'failed'
+  | 'skipped';
+
+export interface OrchestrationChildSummary {
+  readonly id: string;
+  readonly status: OrchestrationChildStatus;
+  readonly depends_on: readonly string[];
+  readonly task_id?: string;
+  readonly branch_name?: string;
+  readonly failure_reason?: string;
+}
+
+/** Response of POST /v1/orchestrations and GET /v1/orchestrations/{orchestration_id}. */
+export interface OrchestrationSummary {
+  readonly orchestration_id: string;
+  readonly repo: string;
+  readonly children: readonly OrchestrationChildSummary[];
+}
+
 /**
  * Maximum length (after trim) of a nudge message. Mirrors
  * `cdk/src/handlers/shared/types.ts` so the CLI can reject oversized

@@ -18,7 +18,7 @@
  */
 
 /**
- * Scheduled backstop for Linear orchestration.
+ * Scheduled backstop for issue (Linear, Jira) and API (POST /orchestrations) orchestrations.
  *
  * The live reconciler (``orchestration-reconciler``) releases
  * dependency-unblocked children by reacting to TaskTable-stream terminal

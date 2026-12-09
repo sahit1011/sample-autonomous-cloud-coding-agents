@@ -80,6 +80,35 @@ describe('ApiClient', () => {
     });
   });
 
+  describe('orchestrations', () => {
+    const summary = { orchestration_id: 'orch_1', repo: 'owner/repo', children: [] };
+
+    test('createOrchestration POSTs the graph with the idempotency key', async () => {
+      mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: summary }) });
+      const graph = { repo: 'owner/repo', tasks: [{ id: 'a', task_description: 'x' }] };
+
+      const result = await client.createOrchestration(graph, 'key-1');
+
+      expect(result).toEqual(summary);
+      const [url, init] = mockFetch.mock.calls[0];
+      expect(url).toBe('https://api.example.com/orchestrations');
+      expect(init.method).toBe('POST');
+      expect(init.headers['Idempotency-Key']).toBe('key-1');
+      expect(JSON.parse(init.body)).toEqual(graph);
+    });
+
+    test('getOrchestration GETs by id, encoded', async () => {
+      mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: summary }) });
+
+      await client.getOrchestration('orch_1/../x');
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://api.example.com/orchestrations/orch_1%2F..%2Fx',
+        expect.objectContaining({ method: 'GET' }),
+      );
+    });
+  });
+
   describe('listTasks', () => {
     test('sends GET with query params', async () => {
       const response = { data: [], pagination: { next_token: null, has_more: false } };

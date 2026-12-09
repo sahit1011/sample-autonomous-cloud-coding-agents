@@ -899,6 +899,60 @@ export interface CreateTaskRequest {
 }
 
 /**
+ * One task of a dependency graph submitted with ``POST /v1/orchestrations``.
+ * Wire format — parsed from untrusted JSON. Validate before use.
+ */
+export interface OrchestrationTaskSpec {
+  /** Caller-chosen id, unique within the request; other tasks name it in ``depends_on``. */
+  readonly id: string;
+  readonly task_description: string;
+  /** Ids of tasks in the same request that must succeed before this one starts. */
+  readonly depends_on?: readonly string[];
+}
+
+/**
+ * ``POST /v1/orchestrations``: tasks on one repository, started in dependency
+ * order. Wire format — parsed from untrusted JSON. Validate before use.
+ */
+export interface CreateOrchestrationRequest {
+  /** Target repository (``owner/repo``). Every task in the graph runs on it. */
+  readonly repo: string;
+  /** Shared context handed to every task, so parallel tasks agree on names and shapes. */
+  readonly title?: string;
+  readonly description?: string;
+  readonly tasks: readonly OrchestrationTaskSpec[];
+}
+
+/** Lifecycle of one task in an orchestration (the stored ``child_status``). */
+export type OrchestrationChildStatus =
+  | 'ready'
+  | 'blocked'
+  | 'releasing'
+  | 'released'
+  | 'succeeded'
+  | 'failed'
+  | 'skipped';
+
+export interface OrchestrationChildSummary {
+  /** The caller's task id, or the synthetic ``…__integration`` task the engine adds for a fan-out. */
+  readonly id: string;
+  readonly status: OrchestrationChildStatus;
+  readonly depends_on: readonly string[];
+  /** ABCA task created for this node; absent until it is started. */
+  readonly task_id?: string;
+  readonly branch_name?: string;
+  /** Why the node could not be started (guardrail block, repo not onboarded, budget). */
+  readonly failure_reason?: string;
+}
+
+/** Response of ``POST /v1/orchestrations`` and ``GET /v1/orchestrations/{orchestration_id}``. */
+export interface OrchestrationSummary {
+  readonly orchestration_id: string;
+  readonly repo: string;
+  readonly children: readonly OrchestrationChildSummary[];
+}
+
+/**
  * Wire format — parsed from untrusted JSON. Validate before use.
  */
 export interface Attachment {
