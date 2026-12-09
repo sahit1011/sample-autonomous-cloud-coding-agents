@@ -56,8 +56,9 @@ function readGraphFile(file: string): CreateOrchestrationRequest {
 function mapSubmitError(err: ApiError, idempotencyKey: string | undefined): CliError {
   return mapApiError(err, {
     409: (e) => `${e.message} (Idempotency-Key ${idempotencyKey}).\n`
-      + 'If an earlier submit of this graph is still running, run the same command again in a few seconds: '
-      + 'it returns that graph once it is stored. To submit a different graph, pass a new --idempotency-key.',
+      + 'If an earlier submit of this graph is still running, run the same command again: it returns that graph once it is stored. '
+      // The server's claim lease, CLAIM_LEASE_MS in cdk/src/handlers/shared/orchestration-create.ts.
+      + 'A submit that died holds the key for up to 30 seconds. To submit a different graph, pass a new --idempotency-key.',
   });
 }
 
