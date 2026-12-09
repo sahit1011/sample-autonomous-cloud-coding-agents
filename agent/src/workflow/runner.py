@@ -458,15 +458,19 @@ def _run_manifest(ctx: StepContext) -> dict[str, Any]:
     Built where both lanes reach the agent, after the prompts are final. The
     prompts are recorded as their SHA-256: enough to tell whether a rebuilt
     prompt is the one that ran, without copying the task's text into one more
-    event. The commands are the blueprint's, as configured: an empty one is the
-    platform default. ``branch`` and ``head_sha_before`` are None without a
+    event. The commands are the blueprint's, as configured and screened (a
+    command may set a token in front of it): an empty one is the platform
+    default. ``branch`` and ``head_sha_before`` are None without a
     repository; ``head_sha_before`` is "" when setup could not read it. The
-    image and the Claude Code CLI it pins are not recorded: nothing in the
-    container knows the image digest.
+    image digest is not recorded: nothing in the container knows it. Nor is the
+    Claude Code CLI version: the runner reads it from ``claude --version`` only
+    after this event (``_log_claude_cli_version``).
     """
     import hashlib
 
     import claude_agent_sdk
+
+    from hooks import _screened
 
     config = ctx.config
     return {
@@ -479,8 +483,8 @@ def _run_manifest(ctx: StepContext) -> dict[str, Any]:
         "claude_agent_sdk_version": claude_agent_sdk.__version__,
         "max_turns": config.max_turns,
         "max_budget_usd": config.max_budget_usd,
-        "build_command": config.build_command,
-        "lint_command": config.lint_command,
+        "build_command": _screened(config.build_command),
+        "lint_command": _screened(config.lint_command),
         "base_branch": config.base_branch,
         "merge_branches": list(config.merge_branches),
         "branch": ctx.setup.branch if ctx.setup else None,

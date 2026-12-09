@@ -834,3 +834,18 @@ class TestRunManifest:
         assert "ghp_issueSecret0123456789" not in recorded
         assert self._SYSTEM not in recorded
         assert "Fix the login bug" not in recorded
+
+    def test_a_credential_in_a_blueprint_command_is_screened(self, monkeypatch):
+        # A blueprint command may set a variable in front of the command; the
+        # manifest is one more place the task's events show it.
+        from models import RepoSetup
+
+        token = "gh" + "p_" + "a1B2c3D4" * 5
+        [item], _started = self._run(
+            monkeypatch,
+            RepoSetup(repo_dir="/r", branch="b"),
+            build_command=f"GITHUB_TOKEN={token} npm run build",
+        )
+
+        assert token not in item["metadata"]["build_command"]
+        assert item["metadata"]["build_command"].endswith("npm run build")
