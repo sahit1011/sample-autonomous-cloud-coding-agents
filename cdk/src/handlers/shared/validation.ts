@@ -127,6 +127,19 @@ export function isValidIdempotencyKey(key: string): boolean {
 }
 
 /**
+ * Whether a caller-supplied Idempotency-Key falls in the namespace of the keys
+ * orchestration-release.ts gives child tasks: the orchestration id (``orch_``,
+ * see deriveOrchestrationId) + ``_`` + the task id. The IdempotencyIndex is
+ * global, so a task filed first under a child's key would make that child's
+ * creation fail with 409 DUPLICATE_TASK for the user who owns the graph.
+ * @param key - the Idempotency-Key header value.
+ * @returns true if the key is reserved for orchestration child tasks.
+ */
+export function isReservedIdempotencyKey(key: string): boolean {
+  return key.startsWith('orch_');
+}
+
+/**
  * Parse and validate a status filter query parameter.
  * Accepts a single status or comma-separated list.
  * @param statusParam - the raw status query parameter.

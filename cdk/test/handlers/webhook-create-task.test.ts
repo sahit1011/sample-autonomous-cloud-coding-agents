@@ -304,6 +304,25 @@ describe('webhook-create-task handler', () => {
     expect(lookup?.input.ExpressionAttributeValues).toEqual({ ':key': 'wh-key-456' });
   });
 
+  test('refuses a key in the orchestration child-task namespace', async () => {
+    const body = JSON.stringify({ repo: 'org/repo', task_description: 'Fix the bug' });
+    const event = makeEvent({
+      body,
+      headers: {
+        'X-Webhook-Signature': sign(body, TEST_SECRET),
+        // The key orchestration-release.ts gives child A of an orchestration.
+        'Idempotency-Key': 'orch_0123456789abcdef0123456789abcdef_A',
+      },
+    });
+    const result = await handler(event);
+
+    expect(result.statusCode).toBe(400);
+    expect(JSON.parse(result.body).error.code).toBe('VALIDATION_ERROR');
+    const lookup = mockSend.mock.calls.map(([command]) => command).find((command) => command.input?.IndexName === 'IdempotencyIndex');
+    expect(lookup).toBeUndefined();
+    expect(mockLambdaSend).not.toHaveBeenCalled();
+  });
+
   test('returns 409 for webhook replay with different user', async () => {
     const existingItem = {
       task_id: 'existing-task',

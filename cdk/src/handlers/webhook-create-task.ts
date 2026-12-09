@@ -28,7 +28,7 @@ import { logger } from './shared/logger';
 import { ErrorCode, errorResponse } from './shared/response';
 import type { CreateTaskRequest } from './shared/types';
 import { makeClient } from './shared/ua';
-import { parseBody } from './shared/validation';
+import { isReservedIdempotencyKey, parseBody } from './shared/validation';
 
 const sm = makeClient(SecretsManagerClient);
 const SECRET_PREFIX = 'bgagent/webhook/';
@@ -145,6 +145,9 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
 
     // 4. Extract idempotency key
     const idempotencyKey = getHeader(event.headers, 'Idempotency-Key');
+    if (idempotencyKey && isReservedIdempotencyKey(idempotencyKey)) {
+      return errorResponse(400, ErrorCode.VALIDATION_ERROR, 'Idempotency-Key must not start with "orch_": that prefix is reserved for orchestration tasks.', requestId);
+    }
 
     // 5. Delegate to shared core
     return await createTaskCore(body, {

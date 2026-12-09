@@ -25,7 +25,7 @@ import { logger } from './shared/logger';
 import { createOrchestration } from './shared/orchestration-create';
 import { ErrorCode, errorResponse } from './shared/response';
 import type { CreateTaskRequest } from './shared/types';
-import { parseBody } from './shared/validation';
+import { isReservedIdempotencyKey, parseBody } from './shared/validation';
 
 /**
  * POST /v1/tasks — Create a new task (Cognito-authenticated).
@@ -50,6 +50,9 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
 
     // 3. Extract idempotency key
     const idempotencyKey = event.headers['Idempotency-Key'] ?? event.headers['idempotency-key'];
+    if (idempotencyKey && isReservedIdempotencyKey(idempotencyKey)) {
+      return errorResponse(400, ErrorCode.VALIDATION_ERROR, 'Idempotency-Key must not start with "orch_": that prefix is reserved for orchestration tasks.', requestId);
+    }
 
     // 4. Delegate to shared core
     return await createTaskCore(body, {

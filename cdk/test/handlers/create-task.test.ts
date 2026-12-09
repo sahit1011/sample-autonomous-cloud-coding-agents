@@ -249,6 +249,17 @@ describe('create-task handler', () => {
     expect(body.error.code).toBe('VALIDATION_ERROR');
   });
 
+  test('refuses a key in the orchestration child-task namespace, so no user can pre-claim another user\'s child task', async () => {
+    // The key orchestration-release.ts gives child A of an orchestration.
+    const event = makeEvent({ headers: { 'Idempotency-Key': 'orch_0123456789abcdef0123456789abcdef_A' } });
+    const result = await handler(event);
+
+    expect(result.statusCode).toBe(400);
+    expect(JSON.parse(result.body).error.code).toBe('VALIDATION_ERROR');
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockLambdaSend).not.toHaveBeenCalled();
+  });
+
   test('proceeds when idempotency key is not found', async () => {
     // QueryCommand returns no items
     mockSend
