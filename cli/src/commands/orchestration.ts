@@ -20,7 +20,7 @@
 import * as fs from 'fs';
 import { Command } from 'commander';
 import { ApiClient } from '../api-client';
-import { CliError } from '../errors';
+import { ApiError, CliError, mapApiError } from '../errors';
 import { formatJson, formatOrchestration } from '../format';
 import { CreateOrchestrationRequest } from '../types';
 
@@ -48,6 +48,19 @@ function readGraphFile(file: string): CreateOrchestrationRequest {
   return parsed as CreateOrchestrationRequest;
 }
 
+/**
+ * A 409 on submit means the Idempotency-Key is taken: by a request still being
+ * stored, or by a different graph. Both cases share one error code, so the hint
+ * covers both.
+ */
+function mapSubmitError(err: ApiError, idempotencyKey: string | undefined): CliError {
+  return mapApiError(err, {
+    409: (e) => `${e.message} (Idempotency-Key ${idempotencyKey}).\n`
+      + 'If an earlier submit of this graph is still running, run the same command again in a few seconds: '
+      + 'it returns that graph once it is stored. To submit a different graph, pass a new --idempotency-key.',
+  });
+}
+
 export function makeOrchestrationCommand(): Command {
   const orchestration = new Command('orchestration')
     .description('Run tasks one after another: each task starts from its predecessors\' branches once they succeed');
@@ -60,7 +73,13 @@ export function makeOrchestrationCommand(): Command {
       .option('--output <format>', 'Output format (text or json)', 'text')
       .action(async (file: string, opts) => {
         const graph = readGraphFile(file);
-        const result = await new ApiClient().createOrchestration(graph, opts.idempotencyKey);
+        let result;
+        try {
+          result = await new ApiClient().createOrchestration(graph, opts.idempotencyKey);
+        } catch (err) {
+          if (err instanceof ApiError) throw mapSubmitError(err, opts.idempotencyKey);
+          throw err;
+        }
         console.log(opts.output === 'json' ? formatJson(result) : formatOrchestration(result));
       }),
   );

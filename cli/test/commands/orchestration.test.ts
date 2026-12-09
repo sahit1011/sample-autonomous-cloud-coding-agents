@@ -22,6 +22,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { ApiClient } from '../../src/api-client';
 import { makeOrchestrationCommand } from '../../src/commands/orchestration';
+import { ApiError, CliError } from '../../src/errors';
 
 jest.mock('../../src/api-client');
 
@@ -94,6 +95,16 @@ describe('orchestration command', () => {
   ])('submit refuses %s before calling the API', async (_name, file, message) => {
     await expect(makeOrchestrationCommand().parseAsync(['node', 'test', 'submit', file()])).rejects.toThrow(message);
     expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  test('submit answered 409 says which key is taken, and how to retry or start a new graph', async () => {
+    mockCreate.mockRejectedValue(new ApiError(409, 'DUPLICATE_TASK', 'A request with this Idempotency-Key is still being processed; retry later.', 'req-1'));
+    const file = write('graph.json', JSON.stringify({ repo: 'org/repo', tasks: [] }));
+
+    const run = makeOrchestrationCommand().parseAsync(['node', 'test', 'submit', file, '--idempotency-key', 'k-1']);
+
+    await expect(run).rejects.toThrow(CliError);
+    await expect(run).rejects.toThrow(/still being processed[\s\S]*Idempotency-Key k-1[\s\S]*same command[\s\S]*new --idempotency-key/);
   });
 
   test('status shows the graph of the given id', async () => {
