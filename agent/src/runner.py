@@ -695,31 +695,39 @@ async def run_agent(  # noqa: C901 -- 40 since #904 (37 when the ceiling of 15 w
                         if tool_use_id:
                             tool_use_id_to_name[tool_use_id] = block.name
 
+                # The trajectory and the progress events are both read outside the
+                # session, so both get the screened text, screened before either
+                # writer cuts it: a credential cut in two is not recognised.
+                screened_thinking = _screened(turn_thinking.strip())
+                screened_text = _screened(turn_text.strip())
+                screened_calls = [
+                    {"name": tc["name"], "input": _screened_text(tc.get("input", ""))}
+                    for tc in turn_tool_calls
+                ]
+
                 # Write trajectory event for this message. The results of its
                 # tool calls are not known yet: write_tool_result records each
                 # one when it arrives (UserMessage branch).
                 trajectory.write_turn(
                     turn=result.turns,
                     model=message.model,
-                    thinking=turn_thinking.strip(),
-                    text=turn_text.strip(),
-                    tool_calls=turn_tool_calls,
+                    thinking=screened_thinking,
+                    text=screened_text,
+                    tool_calls=screened_calls,
                     tool_results=[],
                 )
 
-                # Write progress events for this message. The text is screened before the
-                # writer cuts it to a preview: a credential cut in two is not recognised.
                 progress.write_agent_turn(
                     turn=result.turns,
                     model=message.model,
-                    thinking=_screened(turn_thinking.strip()),
-                    text=_screened(turn_text.strip()),
+                    thinking=screened_thinking,
+                    text=screened_text,
                     tool_calls_count=len(turn_tool_calls),
                 )
-                for tc in turn_tool_calls:
+                for call in screened_calls:
                     progress.write_agent_tool_call(
-                        tool_name=tc["name"],
-                        tool_input=_screened_text(tc.get("input", "")),
+                        tool_name=call["name"],
+                        tool_input=call["input"],
                         turn=result.turns,
                     )
                 # Tool result events are written from the UserMessage branch

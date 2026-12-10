@@ -48,7 +48,7 @@ class TestStartCommentPolicy:
 
 class TestCedarPoliciesInjection:
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -116,7 +116,7 @@ class TestCedarPoliciesInjection:
         assert captured_config.cedar_policies == policies
 
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -180,7 +180,7 @@ class TestCedarPoliciesInjection:
         assert captured_config.cedar_policies == []
 
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -261,7 +261,7 @@ class TestCedarPoliciesInjection:
         )
 
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -900,7 +900,7 @@ class TestRepoLessPipeline:
         assert payload.get("otel_trace_id") == "0af7651916cd43dd8448eb211c80319c"
 
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -963,7 +963,7 @@ class TestRepoLessPipeline:
         "requires_repo", [True, None], ids=["written-out", "left-to-the-coding-domain"]
     )
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -1072,7 +1072,7 @@ class TestCancelSkipsPostHooks:
     """
 
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -1140,7 +1140,7 @@ class TestCancelSkipsPostHooks:
         assert result["task_id"] == "t-cancelled"
 
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -1201,7 +1201,7 @@ class TestCancelSkipsPostHooks:
         mock_ensure_pr.assert_called_once()
 
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -1265,7 +1265,7 @@ class TestCancelSkipsPostHooks:
         mock_transition.assert_not_called()
 
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -1324,7 +1324,7 @@ class TestCancelSkipsPostHooks:
         mock_transition.assert_called_once()
 
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -1421,7 +1421,7 @@ class TestTraceThreading:
     """
 
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -1489,7 +1489,7 @@ class TestTraceThreading:
         assert captured_config.user_id == "cognito-sub-trace-user"
 
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -1552,7 +1552,7 @@ class TestTraceThreading:
         assert captured_config.trace is False
 
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -1620,7 +1620,7 @@ class TestTraceThreading:
         assert captured_config.initial_approval_gate_count == 17
 
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -1696,7 +1696,7 @@ class TestTraceS3Upload:
 
     @patch("pipeline.upload_trace_to_s3")
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -1770,7 +1770,7 @@ class TestTraceS3Upload:
 
     @patch("pipeline.upload_trace_to_s3")
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -1830,7 +1830,7 @@ class TestTraceS3Upload:
 
     @patch("pipeline.upload_trace_to_s3")
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -1901,7 +1901,7 @@ class TestTraceS3Upload:
 
     @patch("pipeline.upload_trace_to_s3")
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -1972,7 +1972,7 @@ class TestTraceS3Upload:
 
     @patch("pipeline.upload_trace_to_s3")
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -2050,7 +2050,7 @@ class TestTraceS3Upload:
 
     @patch("pipeline.upload_trace_to_s3")
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -2143,7 +2143,7 @@ class TestTraceS3Upload:
 
     @patch("pipeline.upload_trace_to_s3")
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -2229,7 +2229,7 @@ class TestTraceCrashPath:
 
     @patch("pipeline.upload_trace_to_s3")
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -2309,7 +2309,7 @@ class TestTraceCrashPath:
 
     @patch("pipeline.upload_trace_to_s3")
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")
@@ -2479,7 +2479,7 @@ class TestEarlyAckOrdering:
         return span
 
     @patch("runner.run_agent")
-    @patch("pipeline.build_system_prompt")
+    @patch("pipeline.build_system_prompt", return_value="sys")
     @patch("pipeline.discover_project_config")
     @patch("repo.setup_repo")
     @patch("pipeline.task_span")

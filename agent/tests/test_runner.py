@@ -1191,7 +1191,7 @@ class TestToolResultsAreRecorded:
             "TRAJECTORY_TURN",
             "TRAJECTORY_RESULT",
         ]
-        assert events[0]["tool_calls"] == [{"name": "Bash", "input": {"command": "npm test"}}]
+        assert events[0]["tool_calls"] == [{"name": "Bash", "input": "{'command': 'npm test'}"}]
         assert events[1] == {
             "event": "TRAJECTORY_TOOL_RESULT",
             "task_id": "t-runner-1",
@@ -1366,6 +1366,47 @@ class TestEventsOfTheRunAreScreened:
         run.progress.write_agent_tool_call.assert_called_once_with(
             tool_name="Bash", tool_input="{'command': 'npm test'}", turn=1
         )
+
+    def test_trajectory_holds_the_screened_thinking_text_and_tool_input(self, monkeypatch):
+        # The trajectory (CloudWatch stream and --trace artifact) is read outside the
+        # session too, and keeps the full text where the progress event keeps a preview.
+        trajectory = _TrajectoryWriter("t-runner-1", accumulate=True)
+        run = _run_agent(
+            monkeypatch,
+            _assistant(
+                _thinking(f"Plan: {self._TEXT}"),
+                sdk.TextBlock(text=f"Running {self._TEXT}"),
+                _bash("call_1", self._TEXT),
+                answer="msg_1",
+            ),
+            _result(),
+            trajectory=trajectory,
+        )
+
+        turn = _trace(trajectory)[0]
+        assert turn["event"] == "TRAJECTORY_TURN"
+        assert turn["thinking"].startswith("Plan: git push https://")
+        _assert_screened(turn["thinking"])
+        assert turn["text"].startswith("Running git push https://")
+        _assert_screened(turn["text"])
+        [call] = turn["tool_calls"]
+        assert call["name"] == "Bash"
+        assert call["input"].startswith("{'command': \"git push https://")
+        _assert_screened(call["input"])
+        # The same screened text as the task's events, not a second reading of it.
+        assert call["input"] == run.progress.write_agent_tool_call.call_args.kwargs["tool_input"]
+
+    def test_trajectory_replaces_a_secret_under_a_key_of_a_tool_input(self, monkeypatch):
+        # Name and value are two strings of the input: only the text of the whole holds the pair.
+        trajectory = _TrajectoryWriter("t-runner-1", accumulate=True)
+        call = sdk.ToolUseBlock(
+            id="call_1",
+            name="mcp__vault__put",
+            input={"aws_secret_access_key": _AWS_SECRET_KEY},
+        )
+        _run_agent(monkeypatch, _assistant(call, answer="msg_1"), _result(), trajectory=trajectory)
+
+        assert _AWS_SECRET_KEY not in json.dumps(_trace(trajectory))
 
     def test_credentials_in_the_text_of_a_session_error_are_replaced(self, monkeypatch):
         run = _run_agent(monkeypatch, RuntimeError(self._TEXT))
