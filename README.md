@@ -17,6 +17,27 @@
   <br />
 </div>
 
+## Physarum take-home submission
+
+This is a personal copy of [aws-samples/sample-autonomous-cloud-coding-agents](https://github.com/aws-samples/sample-autonomous-cloud-coding-agents), used for a take-home assignment. The answers, notes and supporting material are in [`submission/`](./submission/README.md):
+
+| Update | Answers | Document |
+|---|---|---|
+| 1. Understand | U1, U2, U3 | [`submission/update-1.md`](./submission/update-1.md) |
+| 2. Extend | E1, E6, P2 | [`submission/update-2.md`](./submission/update-2.md) |
+| 3. Judge AI work | J1, J2, reflection | [`submission/update-3.md`](./submission/update-3.md) |
+
+Code, merged into `main` of each repo:
+
+| Item | Pull request |
+|---|---|
+| E1: run tasks one after another, with dependencies | [#5](https://github.com/sahit1011/sample-autonomous-cloud-coding-agents/pull/5) |
+| P2: screen the trajectory and record a run manifest | [#6](https://github.com/sahit1011/sample-autonomous-cloud-coding-agents/pull/6) |
+| E6: read-only `get_invoice` tool on a billing MCP server | [sample-agentic-platform#1](https://github.com/sahit1011/sample-agentic-platform/pull/1), follow-up [#2](https://github.com/sahit1011/sample-agentic-platform/pull/2) |
+| J1: the three tests | [`submission/code/j1/`](./submission/code/j1/) |
+
+The AI chat log is [`submission/chats/claude-code-chat-log.md`](./submission/chats/claude-code-chat-log.md). The rest of this README is the upstream project's own.
+
 > [!NOTE]
 > **The current version of ABCA remains available for use and is not deprecated.** It is in maintenance mode and will continue to receive updates and security fixes.
 >
