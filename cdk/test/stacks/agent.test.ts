@@ -1252,6 +1252,7 @@ describe('AgentStack', () => {
       'root': Array(9).fill(notifiesTopic),
       'TestAgentStack/AgentRegistryStack': [],
       'TestAgentStack/RegistryApi': [],
+      'TestAgentStack/TaskApi/Api/OrchestrationRoutes': [],
       'TestAgentStack/ConcurrencyMaintenance': Array(2).fill(notifiesTopic),
     });
   });

@@ -17,7 +17,7 @@
  *  SOFTWARE.
  */
 
-import { App, Stack } from 'aws-cdk-lib';
+import { App, NestedStack, Stack } from 'aws-cdk-lib';
 import { Template, Match } from 'aws-cdk-lib/assertions';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as s3 from 'aws-cdk-lib/aws-s3';
@@ -1054,5 +1054,146 @@ describe('MicroVM approval wake wiring', () => {
       expect(resource.Properties.Timeout).toBe(15);
       expect(resource.Properties.Environment.Variables.MICROVM_IMAGE_IDENTIFIER).toBeUndefined();
     }
+  });
+});
+
+describe('TaskApi construct — dependency graphs (POST/GET /orchestrations)', () => {
+  function orchestrationStacks(withGraph = true): { template: Template; routes?: Template } {
+    const app = new App();
+    const stack = new Stack(app, 'OrchestrationStack');
+    const table = (id: string, pk: string, sk?: string) => new dynamodb.Table(stack, id, {
+      partitionKey: { name: pk, type: dynamodb.AttributeType.STRING },
+      ...(sk && { sortKey: { name: sk, type: dynamodb.AttributeType.STRING } }),
+    });
+    new TaskApi(stack, 'TaskApi', {
+      taskTable: table('TaskTable', 'task_id'),
+      taskEventsTable: table('TaskEventsTable', 'task_id', 'event_id'),
+      ...(withGraph && { orchestrationTable: table('OrchestrationTable', 'orchestration_id', 'sub_issue_id') }),
+      userConcurrencyTable: table('UserConcurrencyTable', 'user_id'),
+      budgetTable: table('BudgetTable', 'scope_key', 'period'),
+      orchestratorFunctionArn: 'arn:aws:lambda:us-east-1:123456789012:function:orchestrator:live',
+      guardrailId: 'gr-abc',
+      guardrailVersion: '1',
+      maxConcurrentTasksPerUser: 7,
+    });
+    const nested = stack.node.findAll().filter((c): c is NestedStack => c instanceof NestedStack);
+    expect(nested).toHaveLength(withGraph ? 1 : 0);
+    return { template: Template.fromStack(stack), ...(withGraph && { routes: Template.fromStack(nested[0]) }) };
+  }
+  const orchestrationStack = (): Template => orchestrationStacks().template;
+
+  /** The actions a function's policies allow on one table (matched by the table's logical id in the resource). */
+  const onTable = (policies: Array<[string, any]>, tableId: string): string[] => policies
+    .flatMap(([, p]) => p.Properties.PolicyDocument.Statement as any[])
+    .filter((st) => JSON.stringify(st.Resource).includes(tableId))
+    .flatMap((st) => [st.Action].flat() as string[]);
+
+  const fnNamed = (template: Template, prefix: string) => {
+    const found = Object.entries(template.findResources('AWS::Lambda::Function')).find(([id]) => id.startsWith(prefix));
+    expect(found).toBeDefined();
+    return found!;
+  };
+
+  test('no orchestration routes without an orchestration table', () => {
+    const { stack, template } = createStack({}, true);
+    expect(stack.node.findAll().filter((c) => c instanceof NestedStack)).toEqual([]);
+    const resources = template.findResources('AWS::ApiGateway::Resource');
+    expect(Object.values(resources).filter((r) => r.Properties?.PathPart === 'orchestrations')).toHaveLength(0);
+  });
+
+  test('POST /orchestrations and GET /orchestrations/{orchestration_id} are Cognito-authorized, on the create- and get-task functions', () => {
+    const { template: root, routes: template } = orchestrationStacks() as { template: Template; routes: Template };
+    const resources = template.findResources('AWS::ApiGateway::Resource');
+    const ids = (part: string) => Object.entries(resources).filter(([, r]) => r.Properties?.PathPart === part).map(([id]) => id);
+    const [collection] = ids('orchestrations');
+    const [byId] = ids('{orchestration_id}');
+    expect(collection).toBeDefined();
+    expect(byId).toBeDefined();
+    const methods = Object.values(template.findResources('AWS::ApiGateway::Method'));
+    const on = (resourceId: string, verb: string) => methods.find((m) =>
+      m.Properties.HttpMethod === verb && m.Properties.ResourceId?.Ref === resourceId);
+    expect(on(collection, 'POST')?.Properties.AuthorizationType).toBe('COGNITO_USER_POOLS');
+    expect(on(byId, 'GET')?.Properties.AuthorizationType).toBe('COGNITO_USER_POOLS');
+    expect(JSON.stringify(on(collection, 'POST')?.Properties.Integration.Uri)).toContain('TaskApiCreateTaskFn');
+    expect(JSON.stringify(on(byId, 'GET')?.Properties.Integration.Uri)).toContain('TaskApiGetTaskFn');
+    // No function of their own: the root stack is at its resource budget.
+    expect(Object.keys(root.findResources('AWS::Lambda::Function')).filter((id) => /Orchestration/.test(id))).toEqual([]);
+    expect(Object.keys(template.findResources('AWS::Lambda::Function'))).toEqual([]);
+  });
+
+  test('the routes, their authorizer and invoke permissions live in the nested stack; the root only gains that stack', () => {
+    const { template: root, routes } = orchestrationStacks() as { template: Template; routes: Template };
+    expect(Object.keys(routes.findResources('AWS::ApiGateway::Resource'))).toHaveLength(2);
+    expect(Object.keys(routes.findResources('AWS::ApiGateway::Method'))).toHaveLength(2);
+    expect(Object.keys(routes.findResources('AWS::ApiGateway::Authorizer'))).toHaveLength(1);
+    const permissions = Object.values(routes.findResources('AWS::Lambda::Permission'));
+    expect(permissions).toHaveLength(2);
+    for (const permission of permissions) {
+      // Method-scoped, like every other route (allowTestInvoke: false, scopePermissionToMethod default).
+      expect(JSON.stringify(permission.Properties.SourceArn)).toMatch(/\/orchestrations/);
+    }
+    const rootPaths = Object.values(root.findResources('AWS::ApiGateway::Resource')).map((r) => r.Properties?.PathPart);
+    expect(rootPaths).not.toContain('orchestrations');
+  });
+
+  test('the stage deployment waits for the nested routes and is replaced when they are added', () => {
+    const { template: root } = orchestrationStacks();
+    const [nestedId] = Object.keys(root.findResources('AWS::CloudFormation::Stack')).filter((id) => id.includes('OrchestrationRoutes'));
+    expect(nestedId).toBeDefined();
+    const deployments = Object.entries(root.findResources('AWS::ApiGateway::Deployment'));
+    expect(deployments).toHaveLength(1);
+    const [deploymentId, deployment] = deployments[0];
+    expect(deployment.DependsOn).toContain(nestedId);
+    const [baselineDeploymentId] = Object.keys(orchestrationStacks(false).template.findResources('AWS::ApiGateway::Deployment'));
+    expect(deploymentId).not.toBe(baselineDeploymentId);
+  });
+
+  test('CreateTaskFn, which serves POST /orchestrations, gets the graph table and the concurrency cap', () => {
+    const [, fn] = fnNamed(orchestrationStack(), 'TaskApiCreateTaskFn');
+    const vars = fn.Properties.Environment.Variables;
+    expect(vars.ORCHESTRATION_TABLE_NAME).toBeDefined();
+    expect(vars.USER_CONCURRENCY_TABLE_NAME).toBeDefined();
+    expect(vars.MAX_CONCURRENT_TASKS_PER_USER).toBe('7');
+    expect(vars.ORCHESTRATOR_FUNCTION_ARN).toBe('arn:aws:lambda:us-east-1:123456789012:function:orchestrator:live');
+    expect(vars.GUARDRAIL_ID).toBe('gr-abc');
+    expect(vars.BUDGET_TABLE_NAME).toBeDefined();
+    expect(vars.USER_POOL_ID).toBeDefined();
+  });
+
+  test('CreateTaskFn may write the graph, invoke the orchestrator, apply the guardrail and list the user\'s groups', () => {
+    const template = orchestrationStack();
+    const policies = Object.entries(template.findResources('AWS::IAM::Policy'))
+      .filter(([id]) => id.startsWith('TaskApiCreateTaskFn'));
+    const actions = JSON.stringify(policies.map(([, p]) => p.Properties.PolicyDocument.Statement));
+    expect(actions).toContain('lambda:InvokeFunction');
+    expect(actions).toContain('bedrock:ApplyGuardrail');
+    expect(actions).toContain('cognito-idp:AdminListGroupsForUser');
+    const graph = onTable(policies, 'OrchestrationTable');
+    expect(graph).toEqual(expect.arrayContaining(['dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:Query', 'dynamodb:BatchWriteItem']));
+    expect(onTable(policies, 'UserConcurrencyTable')).toContain('dynamodb:GetItem');
+  });
+
+  test('GetTaskFn, which serves GET /orchestrations/{orchestration_id}, reads the graph and writes nothing', () => {
+    const template = orchestrationStack();
+    const policies = Object.entries(template.findResources('AWS::IAM::Policy'))
+      .filter(([id]) => id.startsWith('TaskApiGetTaskFn'));
+    const graph = onTable(policies, 'OrchestrationTable');
+    expect(graph).toEqual(expect.arrayContaining(['dynamodb:GetItem', 'dynamodb:Query']));
+    expect(graph.filter((action) => /Put|Update|Delete|BatchWrite/.test(action))).toEqual([]);
+  });
+
+  test('the WAF exempts /v1/orchestrations from the 8 KB body limit only; every other rule still applies there', () => {
+    const rules = (Object.values(orchestrationStack().findResources('AWS::WAFv2::WebACL'))[0] as any).Properties.Rules as any[];
+    const taskPaths = rules.find((r) => r.Name === 'AWSManagedRulesCommonRuleSet-TaskPaths').Statement.ManagedRuleGroupStatement;
+    expect(taskPaths.ExcludedRules).toEqual([{ Name: 'SizeRestrictions_BODY' }]);
+    expect(taskPaths.ScopeDownStatement.OrStatement.Statements.map((s: any) => s.ByteMatchStatement))
+      .toEqual([
+        expect.objectContaining({ PositionalConstraint: 'STARTS_WITH', SearchString: '/v1/tasks' }),
+        expect.objectContaining({ PositionalConstraint: 'STARTS_WITH', SearchString: '/v1/orchestrations' }),
+      ]);
+    // The full rule set, body size included, still covers everything else and skips this path.
+    const full = rules.find((r) => r.Name === 'AWSManagedRulesCommonRuleSet').Statement.ManagedRuleGroupStatement;
+    const skipped = full.ScopeDownStatement.AndStatement.Statements.map((s: any) => s.NotStatement.Statement.ByteMatchStatement.SearchString);
+    expect(skipped).toContain('/v1/orchestrations');
   });
 });

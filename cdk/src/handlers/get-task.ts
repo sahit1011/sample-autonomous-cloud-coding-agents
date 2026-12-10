@@ -23,6 +23,7 @@ import { ulid } from 'ulid';
 import { TaskStatus } from '../constructs/task-status';
 import { extractUserId } from './shared/gateway';
 import { logger } from './shared/logger';
+import { getOrchestration } from './shared/orchestration-get';
 import { ErrorCode, errorResponse, successResponse } from './shared/response';
 import { type TaskRecord, toTaskDetail } from './shared/types';
 import { makeDocClient } from './shared/ua';
@@ -113,8 +114,10 @@ async function computeQueueInfo(
 
 /**
  * GET /v1/tasks/{task_id} — Get full task details.
+ * Also serves GET /v1/orchestrations/{orchestration_id} (see orchestration-get.ts).
  */
 export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> {
+  if (event.resource === '/orchestrations/{orchestration_id}') return getOrchestration(event);
   const requestId = ulid();
 
   try {

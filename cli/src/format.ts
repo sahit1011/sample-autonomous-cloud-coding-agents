@@ -17,7 +17,7 @@
  *  SOFTWARE.
  */
 
-import { ApiKeyDetail, CreateApiKeyResponse, CreateWebhookResponse, DEFAULT_CODING_WORKFLOW_ID, PaginatedResponse, ReplayBundle, TaskDetail, TaskEvent, TaskSummary, TERMINAL_STATUSES, WebhookDetail } from './types';
+import { ApiKeyDetail, CreateApiKeyResponse, CreateWebhookResponse, DEFAULT_CODING_WORKFLOW_ID, OrchestrationSummary, PaginatedResponse, ReplayBundle, TaskDetail, TaskEvent, TaskSummary, TERMINAL_STATUSES, WebhookDetail } from './types';
 
 /** Decimal places when rendering USD cost figures (tenth of a cent matters for LLM spend). */
 export const COST_USD_DECIMALS = 4;
@@ -476,6 +476,23 @@ export function formatApiKeyList(keys: ApiKeyDetail[]): string {
   ]);
 
   return formatTable(headers, rows);
+}
+
+/** Format an orchestration: one row per task, in the order the server lists them. */
+export function formatOrchestration(orchestration: OrchestrationSummary): string {
+  const rows = orchestration.children.map(c => [
+    c.id,
+    c.status,
+    c.depends_on.join(',') || '-',
+    c.task_id ?? '-',
+    c.failure_reason ?? '',
+  ]);
+  return [
+    `Orchestration: ${orchestration.orchestration_id}`,
+    `Repo:          ${orchestration.repo}`,
+    '',
+    formatTable(['ID', 'STATUS', 'DEPENDS ON', 'TASK', 'NOTE'], rows),
+  ].join('\n');
 }
 
 /** Format an ApiKeyDetail as a key-value detail view. */

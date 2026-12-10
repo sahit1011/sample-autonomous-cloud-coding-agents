@@ -869,7 +869,7 @@ async function failClaimTerminal(
   }
 }
 
-function isConditionalCheckFailed(err: unknown): boolean {
+export function isConditionalCheckFailed(err: unknown): boolean {
   return (
     typeof err === 'object'
     && err !== null

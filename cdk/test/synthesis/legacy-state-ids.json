@@ -196,6 +196,11 @@
   },
   {
     "template": "backgroundagent-dev.template.json",
+    "logicalId": "TaskApiOrchestrationRoutesNestedStackOrchestrationRoutesNestedStackResourceA4B9C3FE",
+    "type": "AWS::CloudFormation::Stack"
+  },
+  {
+    "template": "backgroundagent-dev.template.json",
     "logicalId": "TaskApiUserPoolCE5247B7",
     "type": "AWS::Cognito::UserPool"
   },

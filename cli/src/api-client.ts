@@ -29,6 +29,7 @@ import {
   CancelTaskResponse,
   CreateApiKeyRequest,
   CreateApiKeyResponse,
+  CreateOrchestrationRequest,
   CreateTaskRequest,
   CreateTaskResponse,
   CreateWebhookRequest,
@@ -43,6 +44,7 @@ import {
   LinearRemoveWorkspaceResponse,
   NudgeRequest,
   NudgeResponse,
+  OrchestrationSummary,
   RegistryListEntry,
   RegistryPublishRequest,
   RegistryRecordResponse,
@@ -206,6 +208,25 @@ export class ApiClient {
       headers['Idempotency-Key'] = idempotencyKey;
     }
     const res = await this.request<SuccessResponse<CreateTaskResponse>>('POST', '/tasks', req, headers);
+    return res.data;
+  }
+
+  /** POST /orchestrations — submit tasks with dependencies; only the roots start now. */
+  async createOrchestration(req: CreateOrchestrationRequest, idempotencyKey?: string): Promise<OrchestrationSummary> {
+    const headers: Record<string, string> = {};
+    if (idempotencyKey) {
+      headers['Idempotency-Key'] = idempotencyKey;
+    }
+    const res = await this.request<SuccessResponse<OrchestrationSummary>>('POST', '/orchestrations', req, headers);
+    return res.data;
+  }
+
+  /** GET /orchestrations/{orchestration_id} — the graph with each task's status. */
+  async getOrchestration(orchestrationId: string): Promise<OrchestrationSummary> {
+    const res = await this.request<SuccessResponse<OrchestrationSummary>>(
+      'GET',
+      `/orchestrations/${encodeURIComponent(orchestrationId)}`,
+    );
     return res.data;
   }
 

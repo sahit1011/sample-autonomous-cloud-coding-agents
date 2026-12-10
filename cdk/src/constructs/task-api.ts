@@ -18,7 +18,7 @@
  */
 
 import * as path from 'path';
-import { ArnFormat, Duration, Fn, RemovalPolicy, Stack } from 'aws-cdk-lib';
+import { ArnFormat, Duration, Fn, NestedStack, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import * as apigw from 'aws-cdk-lib/aws-apigateway';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
@@ -92,6 +92,18 @@ const uriPathMatch = (positionalConstraint: 'STARTS_WITH' | 'EXACTLY', searchStr
 /** WAF rejects one-element OR/AND statements, so a single match is used directly. */
 const anyOf = (statements: object[]) => statements.length === 1 ? statements[0] : { orStatement: { statements } };
 const allOf = (statements: object[]) => statements.length === 1 ? statements[0] : { andStatement: { statements } };
+
+/**
+ * The dependency-graph API path, when its routes are deployed (see addOrchestrationRoutes). A
+ * graph carries up to MAX_ORCHESTRATION_TASKS task descriptions of up to 10,000 characters each
+ * (handlers/shared/orchestration-create.ts), so, like /v1/tasks, it is exempt from the common
+ * rule set's 8 KB body limit; every other rule of the set still blocks there.
+ * @param props - the TaskApi props.
+ * @returns the path prefix, or nothing when the routes are not deployed.
+ */
+function largeBodyOrchestrationPaths(props: TaskApiProps): string[] {
+  return props.orchestrationTable && props.userConcurrencyTable ? ['/v1/orchestrations'] : [];
+}
 
 /**
  * Properties for TaskApi construct.
@@ -270,6 +282,13 @@ export interface TaskApiProps {
   readonly budgetTable?: dynamodb.ITable;
 
   /**
+   * Orchestration (dependency graph) table. When provided together with
+   * `userConcurrencyTable`, `POST /orchestrations` and
+   * `GET /orchestrations/{orchestration_id}` are created.
+   */
+  readonly orchestrationTable?: dynamodb.ITable;
+
+  /**
    * Deployed webhook routes whose payloads exceed CRS SizeRestrictions_BODY
    * (#836). Only these are exempted, so an omitted integration leaves no WAF
    * exemption behind. @default every large-body webhook (legacy topology)
@@ -365,6 +384,70 @@ function signedWebhookXssAlarm(scope: Construct, webAcl: wafv2.CfnWebACL, paths:
       + 'The WAF counts rather than blocks them there (each receiver verifies the HMAC first); check the '
       + `WAF sampled requests for rule ${SIGNED_WEBHOOK_XSS_METRIC}.`,
   });
+}
+
+/**
+ * The dependency-graph routes, POST /orchestrations and GET /orchestrations/{orchestration_id}.
+ * They are served by the create- and get-task functions, which dispatch on the route: a
+ * function of its own costs a role, a policy and a permission, and the root stack is at its
+ * resource budget (synthesis/budgets.ts). Kept out of the TaskApi constructor, whose
+ * complexity is capped (eslint `complexity` directive there).
+ * @param api - the REST API to add the routes to.
+ * @param userPool - the pool whose groups budget admission reads.
+ * @param props - the TaskApi props; nothing is added without the graph and concurrency tables.
+ * @param createTaskFn - serves POST.
+ * @param getTaskFn - serves GET.
+ * @param maxConcurrentTasksPerUser - the per-user slot count the root release is throttled to.
+ */
+function addOrchestrationRoutes(
+  api: apigw.RestApi,
+  userPool: cognito.UserPool,
+  props: TaskApiProps,
+  createTaskFn: lambda.NodejsFunction,
+  getTaskFn: lambda.NodejsFunction,
+  maxConcurrentTasksPerUser: string,
+): void {
+  const { orchestrationTable, userConcurrencyTable } = props;
+  if (!orchestrationTable || !userConcurrencyTable) return;
+  // The create route seeds the graph and releases its roots through createTaskCore, which
+  // CreateTaskFn is already set up for; it adds the graph table and the concurrency counter
+  // the root release is throttled to.
+  createTaskFn.addEnvironment('ORCHESTRATION_TABLE_NAME', orchestrationTable.tableName);
+  createTaskFn.addEnvironment('USER_CONCURRENCY_TABLE_NAME', userConcurrencyTable.tableName);
+  createTaskFn.addEnvironment('MAX_CONCURRENT_TASKS_PER_USER', maxConcurrentTasksPerUser);
+  orchestrationTable.grantReadWriteData(createTaskFn);
+  userConcurrencyTable.grantReadData(createTaskFn);
+  if (props.budgetTable) {
+    // Released children carry no team ids, so budget admission looks the user's groups up
+    // itself (budgets.ts).
+    createTaskFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['cognito-idp:AdminListGroupsForUser'],
+      resources: [userPool.userPoolArn],
+    }));
+  }
+  getTaskFn.addEnvironment('ORCHESTRATION_TABLE_NAME', orchestrationTable.tableName);
+  orchestrationTable.grantReadData(getTaskFn);
+
+  // The routes, their authorizer and their invoke permissions go in a nested stack on this
+  // same RestApi, so callers keep one URL while only the nested-stack resource counts against
+  // the root budget. A method in another stack is not part of the API's deployment hash, so the
+  // deployment is salted with the route set (redeployed when it changes) and waits for the
+  // nested stack, else the stage would serve the previous deployment without these routes.
+  const routes = new NestedStack(api, 'OrchestrationRoutes');
+  const routesApi = apigw.RestApi.fromRestApiAttributes(routes, 'Api', {
+    restApiId: api.restApiId,
+    rootResourceId: api.restApiRootResourceId,
+  });
+  const routesAuth: apigw.MethodOptions = {
+    authorizer: new apigw.CognitoUserPoolsAuthorizer(routes, 'Authorizer', { cognitoUserPools: [userPool] }),
+    authorizationType: apigw.AuthorizationType.COGNITO,
+  };
+  const orchestrations = routesApi.root.addResource('orchestrations');
+  orchestrations.addMethod('POST', new apigw.LambdaIntegration(createTaskFn, { allowTestInvoke: false }), routesAuth);
+  const orchestrationById = orchestrations.addResource('{orchestration_id}');
+  orchestrationById.addMethod('GET', new apigw.LambdaIntegration(getTaskFn, { allowTestInvoke: false }), routesAuth);
+  api.latestDeployment!.addToLogicalId({ orchestrationRoutes: ['POST /orchestrations', 'GET /orchestrations/{orchestration_id}'] });
+  api.latestDeployment!.node.addDependency(routes);
 }
 
 /**
@@ -505,8 +588,9 @@ export class TaskApi extends Construct {
           // attachments up to 3 MB, presigned upload metadata). Excludes
           // SizeRestrictions_BODY only; all other CRS rules apply, XSS
           // included. Payload size is bounded by API GW (10 MB) and
-          // validateAttachments(). The signed webhook routes have their own
-          // rule (AWSManagedRulesCommonRuleSet-SignedWebhooks, below).
+          // validateAttachments(). Dependency graphs (/v1/orchestrations,
+          // when deployed) are exempt for the same reason. The signed webhook
+          // routes have their own rule (AWSManagedRulesCommonRuleSet-SignedWebhooks, below).
           name: 'AWSManagedRulesCommonRuleSet-TaskPaths',
           priority: 1,
           overrideAction: { none: {} },
@@ -515,7 +599,8 @@ export class TaskApi extends Construct {
               vendorName: 'AWS',
               name: 'AWSManagedRulesCommonRuleSet',
               excludedRules: [{ name: 'SizeRestrictions_BODY' }],
-              scopeDownStatement: uriPathMatch('STARTS_WITH', '/v1/tasks'),
+              scopeDownStatement: anyOf(['/v1/tasks', ...largeBodyOrchestrationPaths(props)]
+                .map(uriPath => uriPathMatch('STARTS_WITH', uriPath))),
             },
           },
           visibilityConfig: {
@@ -538,7 +623,10 @@ export class TaskApi extends Construct {
                 .filter(uriPath => uriPath === '/v1/tasks' || largeBodyWebhookPaths.includes(uriPath))
                 .map(uriPath => ({
                   notStatement: { statement: uriPathMatch(uriPath === '/v1/tasks' ? 'STARTS_WITH' : 'EXACTLY', uriPath) },
-                }))),
+                }))
+                .concat(largeBodyOrchestrationPaths(props).map(uriPath => ({
+                  notStatement: { statement: uriPathMatch('STARTS_WITH', uriPath) },
+                })))),
             },
           },
           visibilityConfig: {
@@ -951,6 +1039,8 @@ export class TaskApi extends Construct {
       const confirmUploads = taskById.addResource('confirm-uploads');
       confirmUploads.addMethod('POST', new apigw.LambdaIntegration(confirmUploadsFn, { allowTestInvoke: false }), cognitoAuthOptions);
     }
+
+    addOrchestrationRoutes(this.api, this.userPool, props, createTaskFn, getTaskFn, maxConcurrentTasksPerUser);
 
     // --- Trace URL endpoint (design §10.1): GET /tasks/{task_id}/trace ---
     if (props.traceArtifactsBucket) {

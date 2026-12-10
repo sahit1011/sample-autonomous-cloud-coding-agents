@@ -246,9 +246,12 @@ describe.each(synthesisProfiles())('$name deployment', profile => {
       expect([feature, paths.some(constructPath => constructPath.includes(marker.path))]).toEqual([feature, enabled]);
     }
     const trackers = profile.context.enableLinear === true || profile.context.enableJira === true;
-    for (const shared of ['/IterationHeartbeat/', '/StrandedOrchestrationReconciler/', '/WebhookScreeningFailedAlarm/']) {
+    for (const shared of ['/IterationHeartbeat/', '/WebhookScreeningFailedAlarm/']) {
       expect([shared, paths.some(constructPath => constructPath.includes(shared))]).toEqual([shared, trackers]);
     }
+    // POST /orchestrations seeds dependency graphs in every deployment, so their
+    // recovery sweep is not tied to a tracker.
+    expect(paths.some(constructPath => constructPath.includes('/StrandedOrchestrationReconciler/'))).toBe(true);
   });
 
   test('leaves no IAM grant on an omitted tracker\'s secrets or task-table index', () => {
